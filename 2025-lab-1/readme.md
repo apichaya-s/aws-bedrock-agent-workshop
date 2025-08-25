@@ -24,12 +24,14 @@ You'll create a Social Media Agent designed to repurpose long-form content acros
 
 ## Agent Flow (1 steps)
 
+```
 user > orchestrator (lambda lab1-social-media-agent)
   > LLM (make decision to call tools)
   > Tool 1 > lambda lab1-content-summarizer (LLM)
   > Tool 2 > lambda lab1-tone-adapter (LLM)
   > Tool 3 > lambda lab1-post-writer (LLM)
   > LLM (summarized responses and return)
+```
 
 ## Learning Objectives
 After completing this module, you will be able to:
@@ -112,6 +114,7 @@ Let's explore the Step Function agent workflow. This architecture creates a conv
 - Click on Edit and you will see the below architecture.
 state machine
 
+```
 user > step function lab1-social-media-agent-sfn
   > lambda lab1-bedrock-integration > LLM (make decision to call tools)
   > choice : use tool >
@@ -123,6 +126,7 @@ user > step function lab1-social-media-agent-sfn
     > Tool 3 > lambda lab1-post-writer (LLM)
   > pass state
     > lambda lab1-bedrock-integration > LLM (summarized responses)
+```
 
 Testing the Step function agent:
 - Click Execute in the top-right and provide the following input:

@@ -27,13 +27,14 @@ Of course, there are many additional exciting features you can build with your a
 
 
 ## Final Architecture
-
+```
 user > lambda strands-travel-agent
   > get_session_history() < dynamodb
   > LLM (make decision to call tools)
   > Tool 1 > flight_search() > local info
   > Tool 2 > http_request() > internet
   > update_session_history() > dynamodb
+```
 
 ## Module 1 - Building the agent
 In this module you will deploy an Agent built with Strands on AWS Lambda and test it.
@@ -339,6 +340,7 @@ def handler(event: Dict[str, Any], _context) -> str:
     response = travel_agent(event.get('prompt'))
     update_session_history(event["user"]["session_id"], session_history)
     return str(response)
+```
 
 Testing your Agent's memory
 In order to test the agent with a prompt, let's use the Lambda test payload feature to pass a travel question to the agent and see its response.

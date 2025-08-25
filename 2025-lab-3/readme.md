@@ -50,11 +50,13 @@ The flight agent is composed by the following components:
 - Flight Service: An external REST API providing flight management capabilities
 
 ### Architecture
+```
 user > bedrock agent
   > action group > lambda bedrock-flight-agent
   > action group 1: Flight Search(origin,destination,departureDate,returnDate) > api gateway (rest api: GET) > lambda api-flight-search > random info
   > action group 2: Flight Booking(flightId) > api gateway (rest api: POST) > lambda api-flight-booking > random info
   > action group 3: Flight Cancellation(flightId) > api gateway (rest api: DELETE) > lambda api-flight-cancellation > mock info
+```
 
 ### Create the Agent
 Let's start by building our first agent using Amazon Bedrock!
@@ -274,10 +276,11 @@ You'll work with three specialized agents that collaborate to create a comprehen
 - Travel Agent - You'll create a supervisor agent that coordinates between the specialized agents and provides comprehensive travel recommendations
 
 ### Multi-Agent Architecture
+```
 user > CloudFront > cognito login > s3 chatbot > appsync (graphQL, websocket) bedrock-agent-api > lambda appsync-bedrock-resolver >  (supervisor) bedrock agent travel-agent >>
   > multi-agent flight-agent
   > multi-agent weather-agent
-
+```
 
 ### Benefits of the Multi-Agent Approach
 - Specialization: Each agent focuses on a specific domain, allowing for deeper expertise
@@ -300,10 +303,12 @@ The weather agent is composed by the following components:
 - AWS Lambda: Execute the business rules and serve as an integration layer
 - Weather Service: An external REST API providing weather information
 
+```
 user > appsync bedrock-agent-api  > bedrock agent weather-agent
   > ActionGroups > lambda bedrock-weather-agent
   > action group 1: WeatherForecast(location, date) > api gateway (rest api: GET weather/forecast) > lambda api-weather-forecast > random info, alert info if the day is 1st of the month else undefined
   > action group 2: WeatherHistory(location) > api gateway (rest api: GET weather/history) > lambda api-weather-history(location) > weather months info
+```
 
 You will create the Amazon Bedrock agent only. We will provide the other components needed.
 
