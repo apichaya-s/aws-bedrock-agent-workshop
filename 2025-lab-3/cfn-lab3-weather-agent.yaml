@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: "Lab 3 - Weather Agent - Infrastructure as Code (IaC) example"
+
+Parameters:
+  ModelId:
+    Type: String
+    Default: us.amazon.nova-lite-v1:0
+    Description: The foundation model ID to use for the agent
+
+Resources:
+  # Bedrock Agent
+  BedrockAgent:
+    Type: AWS::Bedrock::Agent
+    Properties:
+      AgentName: weather-agent
+      AgentResourceRoleArn: !ImportValue BedrockAgentRoleArn
+      Description: Allow weather data retrieval such as forecasts and historical data
+      FoundationModel: !Ref ModelId
+      IdleSessionTTLInSeconds: 1800
+      Instruction: |
+        You are a weather specialist providing clear weather information to help users make informed travel decisions.
+        You can assume the airport code based on a city name.
+        For weather forecasts, you can provide expected temperature and any extreme weather alerts that could impact travel. 
+        For historical weather analysis, you can provide average minimum and maximum temperatures and rainfall volume per month.
+      ActionGroups:
+        - ActionGroupName: WeatherData
+          Description: Action group for weather-related operations
+          ActionGroupExecutor:
+            Lambda: !ImportValue WeatherAgentFunctionArn
+          FunctionSchema:
+            Functions:
+              - Name: WeatherForecast
+                Description: Retrieve real-time or future weather forecast for a given location and date
+                Parameters:
+                  location:
+                    Type: string
+                    Description: Airport code for the location
+                  date:
+                    Type: string
+                    Description: Date of forecast in ISO 8601 format
+              - Name: WeatherHistory
+                Description: Retrieve historical weather data for a given location
+                Parameters:
+                  location:
+                    Type: string
+                    Description: Airport code for the location
+
+  # Bedrock Agent Alias
+  BedrockAgentAlias:
+    Type: AWS::Bedrock::AgentAlias
+    Properties:
+      AgentAliasName: dev
+      AgentId: !GetAtt BedrockAgent.AgentId
+      Description: "Development version of the weather agent"
+
+Outputs:
+  AgentId:
+    Description: ID of the created Bedrock agent
+    Value: !GetAtt BedrockAgent.AgentId
+    Export:
+      Name: WeatherAgentId
+  
+  AgentAliasId:
+    Description: ID of the created Bedrock agent alias
+    Value: !GetAtt BedrockAgentAlias.AgentAliasId
+    Export:
+      Name: WeatherAgentAliasId

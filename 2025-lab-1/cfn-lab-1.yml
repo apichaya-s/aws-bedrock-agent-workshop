@@ -1,0 +1,721 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Lab 1 - Building Agents with Amazon StepFunctions'
+
+Resources:
+  # IAM Role for Lambda functions
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: BedrockInvokePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: '*'
+        - PolicyName: LambdaInvokePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: '*'
+
+  # IAM Role for Step Functions
+  StepFunctionsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BedrockInvokePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: '*'
+        - PolicyName: LambdaInvokePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !Sub "${ContentSummarizerFunction.Arn}*"
+                  - !Sub "${ToneAdapterFunction.Arn}*"
+                  - !Sub "${PostWriterFunction.Arn}*"
+                  - !Sub "${BedrockIntegrationFunction.Arn}*"
+
+  # Content Summarizer Lambda Function
+  ContentSummarizerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lab1-content-summarizer
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          const { BedrockRuntimeClient, ConversationRole, ConverseCommand } = require("@aws-sdk/client-bedrock-runtime");
+
+          const MODEL_ID = 'us.amazon.nova-lite-v1:0';
+          const bedrockClient = new BedrockRuntimeClient();
+
+          const system = { text: `
+              - Please generate only the text output. DO NOT provide any preamble.
+              - You are a text content summarizer and your goal is to extract key takeaways or highlight-worthy sections from long content.
+              - You are given as input a blog post or article.
+              - Your output should be 3?5 bullet-point summaries.
+          `}
+
+          exports.handler = async (event) => {
+              try {
+                  const prompt = event.text;
+                  const message = { content: [{type: 'text', text: prompt}], role: ConversationRole.USER };
+                  const request = {
+                      modelId: MODEL_ID,
+                      messages: [message],
+                      inferenceConfig: { maxTokens: 500 },
+                      system: [system]
+                  };
+                  const bedrockResponse = await bedrockClient.send(new ConverseCommand(request));
+                  const content = bedrockResponse.output.message.content[0].text;
+                  const response = { content: content };
+
+                  return response;
+              } catch (error) {
+                  console.error(error.message);
+                  throw error;
+              }
+          };
+
+  # Tone Adapter Lambda Function
+  ToneAdapterFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lab1-tone-adapter
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          const { BedrockRuntimeClient, ConversationRole, ConverseCommand } = require("@aws-sdk/client-bedrock-runtime");
+
+          const MODEL_ID = 'us.amazon.nova-lite-v1:0';
+          const bedrockClient = new BedrockRuntimeClient();
+
+          const system = { text: `
+          - Please generate only the text output. DO NOT provide any preamble.
+          - You are a tone adaptor and your goal is tailor text tone (e.g., professional, casual, fantasy).
+          - You are given as input a text and desired tone.
+          - Your output should a reworded version of the input text in the chosen tone style.
+          `};
+
+          exports.handler = async (event) => {
+              try {
+                  const prompt = `- Tone: ${event.tone}\n- Text: ${event.text}`;
+                  const message = { content: [{type: 'text', text: prompt}], role: ConversationRole.USER };
+                  const request = {
+                      modelId: MODEL_ID,
+                      messages: [message],
+                      inferenceConfig: { maxTokens: 500 },
+                      system: [system]
+                  };
+                  const bedrockResponse = await bedrockClient.send(new ConverseCommand(request));
+                  const content = bedrockResponse.output.message.content[0].text;
+                  const response = { content: content };
+
+                  return response;
+              } catch (error) {
+                  console.error(error.message);
+                  throw error;
+              }
+          };
+
+  # Post Writer Lambda Function
+  PostWriterFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lab1-post-writer
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          const { BedrockRuntimeClient, ConversationRole, ConverseCommand } = require("@aws-sdk/client-bedrock-runtime");
+
+          const MODEL_ID = 'us.amazon.nova-lite-v1:0';
+          const bedrockClient = new BedrockRuntimeClient();
+
+          const system = { text: `
+              - Please generate only the text output. DO NOT provide any preamble.
+              - You are a social media post writer and your goal is to create an engaging social media post.
+              - Use engaging language, emojis, and make it shareable and exciting.
+              - Include relevant hashtags at the end of each post.
+              - You are given as input a text content to generate a post from.
+              - The post MUST be in the same tone style as the input text.
+              - The post MUST BE no longer than 150 words unless otherwise specified.
+          `}
+
+          exports.handler = async (event) => {
+              console.log(event);
+              try {
+                  const prompt = event.text;
+                  const message = { content: [{type: 'text', text: prompt}], role: ConversationRole.USER };
+                  const request = {
+                      modelId: MODEL_ID,
+                      messages: [message],
+                      inferenceConfig: { maxTokens: 500 },
+                      system: [system]
+                  };
+                  const bedrockResponse = await bedrockClient.send(new ConverseCommand(request));
+                  const content = bedrockResponse.output.message.content[0].text;
+                  const response = { content: content };
+
+                  return response;
+              } catch (error) {
+                  console.error(error.message);
+                  throw error;
+              }
+          };
+
+  # Social Media Agent Lambda Function
+  SocialMediaAgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lab1-social-media-agent
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 300
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          CONTENT_SUMMARIZER_FUNCTION: !GetAtt ContentSummarizerFunction.Arn
+          TONE_ADAPTER_FUNCTION: !GetAtt ToneAdapterFunction.Arn
+          POST_WRITER_FUNCTION: !GetAtt PostWriterFunction.Arn
+      Code:
+        ZipFile: |
+          const {LambdaClient, InvokeCommand} = require('@aws-sdk/client-lambda');
+          const {BedrockRuntimeClient, ConversationRole, ConverseCommand} = require("@aws-sdk/client-bedrock-runtime");
+
+          const lambdaClient = new LambdaClient();
+          const bedrockClient = new BedrockRuntimeClient();
+
+          const MODEL_ID = 'us.amazon.nova-lite-v1:0';
+          const THINKING_PATTERN = /<thinking>(.*?)<\/thinking>/gs;
+
+          const CONTENT_SUMMARIZER_FUNCTION = process.env.CONTENT_SUMMARIZER_FUNCTION || 'lab1-content-summarizer';
+          const TONE_ADAPTER_FUNCTION = process.env.TONE_ADAPTER_FUNCTION || 'lab1-tone-adapter';
+          const POST_WRITER_FUNCTION = process.env.POST_WRITER_FUNCTION || 'lab1-post-writer';
+
+          const CONTENT_SUMMARIZER_TOOL_NAME = 'CONTENT_SUMMARIZER';
+          const TONE_ADAPTER_TOOL_NAME = 'TONE_ADAPTER';
+          const POST_WRITER_TOOL_NAME = 'POST_WRITER';
+
+          const SYSTEM_PROMPT = [ { text: `
+          You are an AI social media content creator. Your role is to assist create social media post from longer content like a blog post, announcement, or press release.
+          - Be friendly, patient, and enthusiastic about helping the user to create social media content.
+          - Remain adaptive to the user?s preferences, and be prepared to handle both detailed and vague user inputs.
+          - Use the tools available to fulfill the user's request.
+          - Explain your step-by-step process, and give brief updates before each step.
+          - Complete the entire process until you have all required data before sending the complete response.
+          - Never mention or expose details about the tools you have been provided with.
+          `}];
+
+          const TOOLS = [
+              {"toolSpec": {
+                  "name": CONTENT_SUMMARIZER_TOOL_NAME,
+                  "description": "Summarize a text extracting key takeaways",
+                  "inputSchema": {
+                      "json": {
+                          "type": "object",
+                          "properties": {
+                              "text": {"type": "string", "description": "Text to be summarized"}
+                          },
+                          "required": ["text"]
+                      }
+                  }}
+              },
+              {"toolSpec": {
+                  "name": TONE_ADAPTER_TOOL_NAME,
+                  "description": "Tailor a text to a specific tone",
+                  "inputSchema": {
+                      "json": {
+                          "type": "object",
+                          "properties": {
+                              "tone": {"type": "string", "description": "Text tone to be used(e.g., professional, casual, fantasy)"},
+                              "text": {"type": "string", "description": "Text to be adapted"}
+                          },
+                          "required": ["tone","text"]
+                      }
+                  }}
+              },
+              {"toolSpec": {
+                  "name": POST_WRITER_TOOL_NAME,
+                  "description": "Create social media posts",
+                  "inputSchema": {
+                      "json": {
+                          "type": "object",
+                          "properties": {
+                              "text": {"type": "string", "description": "Text to used as reference to create the post"}
+                          },
+                          "required": ["text"]
+                      }
+                  }}
+              }];
+
+          exports.handler = async (event) => {
+              try {
+                  const userPrompt = { content: [ { text: event.prompt }], role: ConversationRole.USER };
+                  const messages = [ userPrompt ];
+
+                  while(true) {
+                      // Use Converse API to complete the prompt
+                      const converse = await invokeConverseAPI(messages);
+                      const assistantMessage = converse.output.message;
+                      // Enforce one tool at a time, where 2 == thinking + toolUse
+                      assistantMessage.content.splice(2);
+                      // Add the assistant response in the message history
+                      messages.push(assistantMessage);
+
+                      // Collect the model final response and return to the user
+                      if (converse.stopReason === 'end_turn') {
+                          const responseContent = assistantMessage.content[0].text;
+                          logModelThinking(responseContent);
+                          const response = responseContent.replace(THINKING_PATTERN, '').trim(); // sanitize response
+                          console.log(response)
+
+                          return {response: response};
+                      }
+
+                      // Invoke the tool specified by the model
+                      if (converse.stopReason === 'tool_use') {
+                          const toolResponseMessage = { content: [], role: ConversationRole.USER };
+                          for (const content of assistantMessage.content) {
+                              logModelThinking(content.text);
+                              const tool = content.toolUse;
+                              if (tool) { // avoid executing for thinking tag
+                                  const toolResponse = await invokeTool(tool);
+                                  toolResponseMessage.content.push({
+                                      toolResult: {
+                                          toolUseId: tool.toolUseId,
+                                          content: [{json: toolResponse}]
+                                      }
+                                  });
+                              }
+                          }
+                          messages.push(toolResponseMessage);
+                      }
+                  }
+              } catch (error) {
+                  console.error(error);
+                  throw error;
+              }
+          };
+
+          async function invokeConverseAPI(messages) {
+              return await bedrockClient.send(new ConverseCommand({
+                  modelId: MODEL_ID,
+                  system: SYSTEM_PROMPT,
+                  toolConfig: { tools: TOOLS},
+                  messages: messages
+              }));
+          }
+
+          async function invokeLambda(functionName, payload) {
+              const invokeResponse = await lambdaClient.send(new InvokeCommand({
+                  FunctionName: functionName,
+                  Payload: JSON.stringify(payload)
+              }));
+              return JSON.parse(new TextDecoder().decode(invokeResponse.Payload));
+          }
+
+          async function invokeTool(tool) {
+              console.log(`Invoking tool: ${tool.name} (ID: ${tool.toolUseId})`);
+              switch (tool.name) {
+                  case CONTENT_SUMMARIZER_TOOL_NAME:
+                      return await invokeLambda(CONTENT_SUMMARIZER_FUNCTION, tool.input);
+                  case TONE_ADAPTER_TOOL_NAME:
+                      return await invokeLambda(TONE_ADAPTER_FUNCTION, tool.input);
+                  case POST_WRITER_TOOL_NAME:
+                      return await invokeLambda(POST_WRITER_FUNCTION, tool.input);
+                  default:
+                      throw new Error(`Unknown tool: ${tool.name} (ID: ${tool.toolUseId})`);
+              }
+          }
+
+          function logModelThinking(text) {
+              for (const thinking of text?.match(THINKING_PATTERN) || []) {
+                  console.log(thinking);
+              }
+          }
+
+  # Bedrock Integration Lambda Function for Step Functions
+  BedrockIntegrationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lab1-bedrock-integration
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 300
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          const {LambdaClient, InvokeCommand} = require('@aws-sdk/client-lambda');
+              const {BedrockRuntimeClient, ConversationRole, ConverseCommand} = require("@aws-sdk/client-bedrock-runtime");
+
+              const lambdaClient = new LambdaClient();
+              const bedrockClient = new BedrockRuntimeClient();
+
+              const MODEL_ID = 'us.amazon.nova-lite-v1:0';
+
+              const THINKING_PATTERN = /<thinking>(.*?)<\/thinking>/gs;
+
+              const CONTENT_SUMMARIZER_FUNCTION = process.env.CONTENT_SUMMARIZER_FUNCTION || 'lab1-content-summarizer';
+              const TONE_ADAPTER_FUNCTION = process.env.TONE_ADAPTER_FUNCTION || 'lab1-tone-adapter';
+              const POST_WRITER_FUNCTION = process.env.POST_WRITER_FUNCTION || 'lab1-post-writer';
+
+              const CONTENT_SUMMARIZER_TOOL_NAME = 'CONTENT_SUMMARIZER';
+              const TONE_ADAPTER_TOOL_NAME = 'TONE_ADAPTER';
+              const POST_WRITER_TOOL_NAME = 'POST_WRITER';
+
+              const SYSTEM_PROMPT = [ { text: `
+              You are an AI social media content creator. Your role is to assist create social media post from longer content like a blog post, announcement, or press release.
+              - Be friendly, patient, and enthusiastic about helping the user to create social media content.
+              - Remain adaptive to the user?s preferences, and be prepared to handle both detailed and vague user inputs.
+              - ALWAYS use the available tools to fulfill user requests - do not attempt to complete tasks without using the appropriate tools first.
+              - Explain your step-by-step process, and give brief updates before each step.
+              - Complete the entire process until you have all required data before sending the complete response.
+              - Never mention or expose details about the tools you have been provided with.
+              `}];
+
+              const TOOLS = [
+                  {"toolSpec": {
+                      "name": CONTENT_SUMMARIZER_TOOL_NAME,
+                      "description": "Summarize a text extracting key takeaways",
+                      "inputSchema": {
+                          "json": {
+                              "type": "object",
+                              "properties": {
+                                  "text": {"type": "string", "description": "Text to be summarized"}
+                              },
+                              "required": ["text"]
+                          }
+                      }}
+                  },
+                  {"toolSpec": {
+                      "name": TONE_ADAPTER_TOOL_NAME,
+                      "description": "Tailor a text to a specific tone",
+                      "inputSchema": {
+                          "json": {
+                              "type": "object",
+                              "properties": {
+                                  "tone": {"type": "string", "description": "Text tone to be used(e.g., professional, casual, fantasy)"},
+                                  "text": {"type": "string", "description": "Text to be adapted"}
+                              },
+                              "required": ["tone","text"]
+                          }
+                      }}
+                  },
+                  {"toolSpec": {
+                      "name": POST_WRITER_TOOL_NAME,
+                      "description": "Create social media posts",
+                      "inputSchema": {
+                          "json": {
+                              "type": "object",
+                              "properties": {
+                                  "text": {"type": "string", "description": "Text to used as reference to create the post"}
+                              },
+                              "required": ["text"]
+                          }
+                      }}
+                  }];
+
+              exports.handler = async (event) => {
+                  try {
+                      console.log(`Event: ${JSON.stringify(event)}`);
+
+                      // Use Converse API to complete the prompt
+                      const converse = await invokeConverseAPI(event);
+
+                      let message;
+                      if (converse.stopReason === 'end_turn') {
+                          // Clean any <thinking> tags if this is the final response
+                          message = converse.output.message.content[0].text.replace(THINKING_PATTERN, '').trim();
+                      } else {
+                          message = converse.output.message;
+                          message.content.splice(2); // enforce one tool at a time, where 2 == thinking + toolUse
+                      }
+
+                      const response = {
+                          message: message,
+                          stopReason: converse.stopReason
+                      }
+
+                      console.log(`Response: ${JSON.stringify(response)}`);
+
+                     return response;
+                  } catch (error) {
+                      console.error(error);
+                      throw error;
+                  }
+              };
+
+              async function invokeConverseAPI(messages) {
+                  return await bedrockClient.send(new ConverseCommand({
+                      modelId: MODEL_ID,
+                      system: SYSTEM_PROMPT,
+                      toolConfig: { tools: TOOLS},
+                      messages: messages
+                  }));
+              }
+
+  # Social Media Agent Step Functions State Machine
+  SocialMediaAgentStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: lab1-social-media-agent-sfn
+      RoleArn: !GetAtt StepFunctionsExecutionRole.Arn
+      DefinitionString: !Sub |
+        {
+          "QueryLanguage": "JSONata",
+          "StartAt": "Invoke model",
+          "States": {
+            "Build response": {
+              "End": true,
+              "Output": {
+                "content": "{% $states.input.message %}"
+              },
+              "Type": "Pass"
+            },
+            "Get tool": {
+              "Choices": [
+                {
+                  "Condition": "{% $toolUse.name = \"CONTENT_SUMMARIZER\"  %}",
+                  "Next": "Content Summarizer"
+                },
+                {
+                  "Next": "Tone Adapter",
+                  "Condition": "{% $toolUse.name = \"TONE_ADAPTER\" %}"
+                },
+                {
+                  "Next": "Post Writer",
+                  "Condition": "{% $toolUse.name = \"POST_WRITER\"  %}"
+                }
+              ],
+              "Type": "Choice"
+            },
+            "Content Summarizer": {
+              "Arguments": {
+                "FunctionName": "${ContentSummarizerFunction.Arn}",
+                "Payload": "{% $toolUse.input %}"
+              },
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Retry": [
+                {
+                  "BackoffRate": 2,
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 1,
+                  "MaxAttempts": 3
+                }
+              ],
+              "Type": "Task",
+              "Output": {
+                "toolResult": {
+                  "content": [
+                    {
+                      "json": "{% $states.result.Payload %}"
+                    }
+                  ],
+                  "toolUseId": "{% $toolUse.toolUseId %}"
+                }
+              },
+              "Next": "Add Tool Responses"
+            },
+            "Post Writer": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Arguments": {
+                "FunctionName": "${PostWriterFunction.Arn}",
+                "Payload": "{% $toolUse.input %}"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 1,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "Output": {
+                "toolResult": {
+                  "content": [
+                    {
+                      "json": "{% $states.result.Payload %}"
+                    }
+                  ],
+                  "toolUseId": "{% $toolUse.toolUseId %}"
+                }
+              },
+              "Next": "Add Tool Responses"
+            },
+            "Tone Adapter": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Arguments": {
+                "FunctionName": "${ToneAdapterFunction.Arn}",
+                "Payload": "{% $toolUse.input %}"
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 1,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "Output": {
+                "toolResult": {
+                  "content": [
+                    {
+                      "json": "{% $states.result.Payload %}"
+                    }
+                  ],
+                  "toolUseId": "{% $toolUse.toolUseId %}"
+                }
+              },
+              "Next": "Add Tool Responses"
+            },
+            "Add Tool Responses": {
+              "Type": "Pass",
+              "Next": "Invoke model",
+              "Assign": {
+                "messages": "{% $append($messages, {\"content\": [$states.input], \"role\": \"user\"}) %}"
+              }
+            },
+            "Invoke model": {
+              "Arguments": {
+                "FunctionName": "${BedrockIntegrationFunction.Arn}",
+                "Payload": "{% $messages ? $messages:[{ \n  \"content\": [ {\"text\": $states.input.prompt} ],\n  \"role\": \"user\"\n}] %}"
+              },
+              "Assign": {
+                "messages": "{% $append($messages?$messages:[{ \n  \"content\": [ {\"text\": $states.input.prompt} ],\n  \"role\": \"user\"\n}], $states.result.Payload.message) %}",
+                "stopReason": "{% $states.result.Payload.stopReason %}",
+                "toolUse": "{% $states.result.Payload.message.content.toolUse?$states.result.Payload.message.content.toolUse:null %}"
+              },
+              "Next": "Use tool?",
+              "Output": "{% $states.result.Payload %}",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Retry": [
+                {
+                  "BackoffRate": 2,
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 1,
+                  "MaxAttempts": 3
+                }
+              ],
+              "Type": "Task"
+            },
+            "Use tool?": {
+              "Choices": [
+                {
+                  "Condition": "{% $stopReason = \"end_turn\" %}",
+                  "Next": "Build response"
+                }
+              ],
+              "Default": "Get tool",
+              "Type": "Choice"
+            }
+          }
+        }
+Outputs:
+  ContentSummarizerFunctionArn:
+    Description: ARN of the Content Summarizer Lambda function
+    Value: !GetAtt ContentSummarizerFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-ContentSummarizerFunctionArn"
+
+  ToneAdapterFunctionArn:
+    Description: ARN of the Tone Adapter Lambda function
+    Value: !GetAtt ToneAdapterFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-ToneAdapterFunctionArn"
+
+  PostWriterFunctionArn:
+    Description: ARN of the Post Writer Lambda function
+    Value: !GetAtt PostWriterFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-PostWriterFunctionArn"
+
+  SocialMediaAgentFunctionArn:
+    Description: ARN of the Social Media Agent Lambda function
+    Value: !GetAtt SocialMediaAgentFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-SocialMediaAgentFunctionArn"
+
+  SocialMediaAgentStateMachineArn:
+    Description: ARN of the Social Media Agent Step Functions State Machine
+    Value: !GetAtt SocialMediaAgentStateMachine.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-SocialMediaAgentStateMachineArn"
+
+  BedrockIntegrationFunctionArn:
+    Description: ARN of the Bedrock Integration Lambda function
+    Value: !GetAtt BedrockIntegrationFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-BedrockIntegrationFunctionArn"

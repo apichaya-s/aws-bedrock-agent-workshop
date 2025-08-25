@@ -1,0 +1,203 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template for Lab 2 - Strands'
+
+Parameters:
+  assetsBucketName:
+    Type: String
+    Description: The name of the S3 bucket to store assets
+    Default: "ws-assets-prod-iad-r-pdx-f3b3f9f1a7d6a3d0"
+  assetsBucketPrefix:
+    Type: String
+    Description: The prefix of the S3 objects in the bucket
+    Default: "eb18d538-bf1f-49b9-9747-c474953deee1/"
+
+Resources:
+  # Lambda Layer for Strands SDK
+  DependenciesLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      CompatibleRuntimes:
+        - python3.12
+      Content:
+        S3Bucket: !Ref assetsBucketName
+        S3Key: !Join
+          - ''
+          - - !Ref assetsBucketPrefix
+            - strands-agents-layer.zip
+      Description: Strands SDK layer
+      LayerName: strands
+      LicenseInfo: MIT
+
+  # IAM Role for Travel Agent Lambda function
+  TravelAgentExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource: !GetAtt UserSessionsTable.Arn
+        - PolicyName: BedrockAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                  - bedrock:Retrieve
+                  - bedrock:RetrieveAndGenerate
+                Resource:
+                  - arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0
+                  - arn:aws:bedrock:us-east-2::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0
+                  - arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0
+                  - arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0
+                  - arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-lite-v1:0
+                  - arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0
+                  - !Sub arn:aws:bedrock:us-west-2:${AWS::AccountId}:inference-profile/us.anthropic.claude-3-7-sonnet-20250219-v1:0
+                  - !Sub arn:aws:bedrock:us-west-2:${AWS::AccountId}:inference-profile/us.amazon.nova-lite-v1:0
+                  - !Sub arn:aws:bedrock:us-east-1:${AWS::AccountId}:inference-profile/us.anthropic.claude-3-7-sonnet-20250219-v1:0
+                  - !Sub arn:aws:bedrock:us-east-1:${AWS::AccountId}:inference-profile/us.amazon.nova-lite-v1:0
+                  - !Sub arn:aws:bedrock:us-east-2:${AWS::AccountId}:inference-profile/us.anthropic.claude-3-7-sonnet-20250219-v1:0
+                  - !Sub arn:aws:bedrock:us-east-2:${AWS::AccountId}:inference-profile/us.amazon.nova-lite-v1:0
+                  - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/*
+
+  # Travel Agent Lambda Function
+  TravelAgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: strands-travel-agent
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt TravelAgentExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 512
+      Description: "Travel Agent Lambda function for managing user sessions"
+      Layers:
+        - !Ref DependenciesLayer
+      Environment:
+        Variables:
+          SESSIONS_TABLE: !Ref UserSessionsTable
+          KNOWLEDGE_BASE_ID: 'REPLACE_ME'
+      Code:
+        ZipFile: |
+          import json
+          import os
+
+          def handler(event, context):
+              print(f"Received event: {json.dumps(event)}")
+
+              return {
+                  'statusCode': 200,
+                  'body': json.dumps({
+                      'message': 'Hello from Travel Agent Lambda!',
+                      'event': event
+                  })
+              }
+
+  # DynamoDB Table for User Sessions
+  UserSessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: UserSessions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: sessionID
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sessionID
+          KeyType: HASH
+
+  # Permission for Bedrock to invoke the Travel Agent Lambda
+  TravelAgentPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref TravelAgentFunction
+      Principal: bedrock.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+
+  # S3 bucket for RAG
+  TravelAgentS3BucketRAG:
+    Type: "AWS::S3::Bucket"
+    Properties:
+      OwnershipControls:
+        Rules:
+        - ObjectOwnership: "BucketOwnerEnforced"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - BucketKeyEnabled: true
+          ServerSideEncryptionByDefault:
+            SSEAlgorithm: "AES256"
+    DeletionPolicy: Delete
+
+  S3AccessForKnowledgeBasePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Policy for S3 access for Bedrock Knowledge Base
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - 's3:GetObject'
+              - 's3:ListBucket'
+            Resource:
+              - !GetAtt TravelAgentS3BucketRAG.Arn
+              - !Join ['',[!GetAtt TravelAgentS3BucketRAG.Arn, '/*']]
+
+  StartIngestionJobPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Policy for starting Bedrock ingestion jobs
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - 'bedrock:StartIngestionJob'
+              - 'bedrock:GetIngestionJob'
+            Resource:
+              - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/*'
+              - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/*/data-source/*'
+
+  # IAM Role for Bedrock Knowledge Base
+  BedrockKnowledgeBaseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - 'arn:aws:iam::aws:policy/AmazonBedrockFullAccess'
+        - !Ref S3AccessForKnowledgeBasePolicy
+        - !Ref StartIngestionJobPolicy
+
+Outputs:
+  TravelAgentS3BucketName:
+    Description: The name of the S3 bucket for RAG documents
+    Value: !Ref TravelAgentS3BucketRAG
+    Export:
+      Name: TravelAgentS3BucketName

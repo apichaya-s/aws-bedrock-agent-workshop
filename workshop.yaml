@@ -1,0 +1,47 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Main template for Building and Scaling Agentic AI Workflows workshop'
+
+Parameters:
+  assetsBucketName:
+    Type: String
+    Description: The name of the S3 bucket to store assets
+    Default: "ws-assets-prod-iad-r-pdx-f3b3f9f1a7d6a3d0"
+
+  assetsBucketPrefix:
+    Type: String
+    Description: The prefix of the S3 objects in the bucket
+    Default: "eb18d538-bf1f-49b9-9747-c474953deee1/"
+
+Resources:
+  Lab1StepFunctionsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL:
+        !Sub 'https://${assetsBucketName}.s3.amazonaws.com/${assetsBucketPrefix}static/templates/lab1-sfn.yaml'
+      TimeoutInMinutes: 30
+
+  Lab2StrandsServicesStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL:
+        !Sub 'https://${assetsBucketName}.s3.amazonaws.com/${assetsBucketPrefix}static/templates/lab2-strands.yaml'
+      Parameters:
+        assetsBucketName: !Ref assetsBucketName
+        assetsBucketPrefix: !Ref assetsBucketPrefix
+      TimeoutInMinutes: 30
+
+  Lab3BedrockAgentsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL:
+        !Sub 'https://${assetsBucketName}.s3.amazonaws.com/${assetsBucketPrefix}static/templates/lab3-bedrock.yaml'
+      Parameters:
+        assetsBucketName: !Ref assetsBucketName
+        assetsBucketPrefix: !Ref assetsBucketPrefix
+      TimeoutInMinutes: 30
+
+Outputs:
+  WebSiteUrl:
+    Description: URL for the Chatbot App
+    Value:
+      !GetAtt Lab3BedrockAgentsStack.Outputs.WebsiteUrl

@@ -1,0 +1,1377 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template for Bedrock Agent Lambda functions - Merged from multiple templates'
+
+Parameters:
+  BedrockAgentId:
+    Type: String
+    Description: The ID of the Bedrock Agent to use
+    Default: ''
+
+  BedrockAgentAliasId:
+    Type: String
+    Description: The ID of the Bedrock Agent Alias to use
+    Default: ''
+
+  assetsBucketName:
+    Type: String
+    Description: The name of the S3 bucket to store assets
+    Default: "ws-assets-prod-iad-r-pdx-f3b3f9f1a7d6a3d0"
+
+  assetsBucketPrefix:
+    Type: String
+    Description: The prefix of the S3 objects in the bucket
+    Default: "eb18d538-bf1f-49b9-9747-c474953deee1/"
+
+  ModelId:
+    Type: String
+    Default: us.amazon.nova-lite-v1:0
+    Description: The foundation model ID to use for the agent
+
+Resources:
+  # ========================================
+  # Resources from lab2-bedrock.yaml
+  # ========================================
+
+  # IAM Role for the Bedrock Agent
+  BedrockAgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BedrockAgentPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'bedrock:InvokeModel'
+                  - 'bedrock:InvokeModelWithResponseStream'
+                  - 'bedrock:GetInferenceProfile'
+                  - 'bedrock:GetFoundationModel'
+                  - 'bedrock:GetAgentAlias'
+                  - 'bedrock:InvokeAgent'
+                Resource: '*'
+
+  # IAM Role for Flight Agent Lambda function
+  FlightAgentExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # IAM Role for Weather Agent Lambda function
+  WeatherAgentExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # IAM Role for AppSync Bedrock Resolver Lambda function
+  AppSyncBedrockResolverExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: BedrockAgentAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeAgent
+                Resource: '*'
+
+  # Flight Agent Lambda Function
+  FlightAgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: bedrock-flight-agent
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt FlightAgentExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Description: "Flight Agent Lambda function - Updated on March 27, 2025 at 19:05"
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          FLIGHT_MANAGEMENT_API_ENDPOINT: !Sub https://${FlightManagementApi}.execute-api.${AWS::Region}.amazonaws.com/prod/flights
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          const FLIGHT_MANAGEMENT_API_ENDPOINT = process.env.FLIGHT_MANAGEMENT_API_ENDPOINT;
+          exports.handler = async (event) => {
+              console.log(event);
+
+              const parameters = {};
+              for(const parameter of event.parameters) {
+                  parameters[parameter.name] = parameter.value;
+              }
+
+              let result;
+
+              switch (event.function) {
+                  case 'FlightSearch':
+                      const search = {
+                          origin: parameters.origin,
+                          destination: parameters.destination,
+                          departureDate: parameters.departureDate,
+                          returnDate: parameters.returnDate
+                      };
+                      console.log('Searching flight: ', search);
+                      result = await flightSearch(search);
+
+                      break;
+
+                  case 'FlightBooking':
+                      const flight = {
+                          id: parameters.flightId
+                      };
+                      console.log('Reserving flight: ', flight);
+                      result = await flightBook(flight);
+
+                      break;
+
+                  case 'FlightCancellation':
+                      const reserve = {
+                          confirmation: parameters.confirmation
+                      };
+                      console.log('Cancelling flight: ', reserve);
+                      result = await flightCancel(reserve);
+
+                      break;
+
+                  default:
+                      throw new Error('Function not supported');
+              }
+
+              console.log('Result: ', result);
+
+              const response = {
+                  messageVersion: event.messageVersion,
+                  response: {
+                      actionGroup: event.actionGroup,
+                      function: event.function,
+                      functionResponse: {
+                          responseBody: {
+                              'TEXT': {
+                                  body: JSON.stringify(result)
+                              }
+                          }
+                      }
+                  }
+              };
+
+              return response;
+          };
+
+          async function flightSearch(parameters) {
+            return await invokeApi(FLIGHT_MANAGEMENT_API_ENDPOINT, 'GET', undefined, parameters);
+          }
+
+          async function flightBook(body) {
+            return await invokeApi(FLIGHT_MANAGEMENT_API_ENDPOINT, 'POST', body, {});
+          }
+
+          async function flightCancel(body) {
+            return await invokeApi(FLIGHT_MANAGEMENT_API_ENDPOINT, 'DELETE', body, {});
+          }
+
+          async function invokeApi(endpoint, method, body, parameters) {
+            const url = new URL(endpoint);
+            url.search = new URLSearchParams(parameters).toString();
+
+            const response = await fetch(url, {
+              method: method,
+              body: JSON.stringify(body)
+            });
+
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            const data = await response.json();
+
+            return data;
+          }
+
+  # Weather Agent Lambda Function
+  WeatherAgentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: bedrock-weather-agent
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt WeatherAgentExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Description: "Weather Agent Lambda function - Updated on March 27, 2025 at 19:10"
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          WEATHER_FORECAST_API_ENDPOINT: !Sub https://${WeatherApi}.execute-api.${AWS::Region}.amazonaws.com/prod/weather/forecast
+          WEATHER_HISTORY_API_ENDPOINT: !Sub https://${WeatherApi}.execute-api.${AWS::Region}.amazonaws.com/prod/weather/history
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          const WEATHER_FORECAST_API_ENDPOINT = process.env.WEATHER_FORECAST_API_ENDPOINT;
+          const WEATHER_HISTORY_API_ENDPOINT = process.env.WEATHER_HISTORY_API_ENDPOINT;
+
+          exports.handler = async (event) => {
+            console.log(event);
+
+            const parameters = {};
+            for(const parameter of event.parameters) {
+              parameters[parameter.name] = parameter.value;
+            }
+
+            let result;
+
+            switch (event.function) {
+              case 'WeatherForecast':
+                const forecast = {
+                  location: parameters.location,
+                  date: parameters.date
+                };
+                console.log('Invoking weather forecast: ', forecast);
+                result = await weatherForecast(forecast);
+                break;
+
+              case 'WeatherHistory':
+                const history = {
+                  location: parameters.location
+                };
+                console.log('Invoking weather history: ', history);
+                result = await weatherHistory(history);
+                break;
+
+              default:
+                throw new Error('Function not supported');
+            }
+
+            console.log('Result: ', result);
+
+            const response = {
+              messageVersion: event.messageVersion,
+              response: {
+                actionGroup: event.actionGroup,
+                function: event.function,
+                functionResponse: {
+                  responseBody: {
+                    'TEXT': {
+                      body: JSON.stringify(result)
+                    }
+                  }
+                }
+              }
+            };
+
+            return response;
+          };
+
+          async function weatherForecast(parameters) {
+            return await invokeApi(WEATHER_FORECAST_API_ENDPOINT, 'GET', undefined, parameters);
+          }
+
+          async function weatherHistory(parameters) {
+            return await invokeApi(WEATHER_HISTORY_API_ENDPOINT, 'GET', undefined, parameters);
+          }
+
+          async function invokeApi(endpoint, method, body, parameters) {
+            const url = new URL(endpoint);
+            url.search = new URLSearchParams(parameters).toString();
+
+            const response = await fetch(url, {
+              method: method,
+              body: JSON.stringify(body)
+            });
+
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            const data = await response.json();
+
+            return data;
+          }
+
+  # AppSync Bedrock Resolver Lambda Function
+  AppSyncBedrockResolverFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: appsync-bedrock-resolver
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt AppSyncBedrockResolverExecutionRole.Arn
+      Timeout: 300
+      MemorySize: 128
+      Description: "AppSync Bedrock Resolver Lambda function - Updated on March 27, 2025 at 18:30"
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          AGENT_ID: !Ref BedrockAgentId
+          AGENT_ALIAS_ID: !Ref BedrockAgentAliasId
+          ENABLE_TRACE: true
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          const { BedrockAgentRuntimeClient, InvokeAgentCommand } = require("@aws-sdk/client-bedrock-agent-runtime");
+          const bedrockAgentRuntimeClient = new BedrockAgentRuntimeClient();
+
+          const AGENT_ID = process.env.AGENT_ID;
+          const AGENT_ALIAS_ID = process.env.AGENT_ALIAS_ID;
+          const ENABLE_TRACE = process.env.ENABLE_TRACE;
+          const SESSION_ID_VALID_CHARS = /[^0-9a-zA-Z._:-]/g;
+
+          exports.handler = async (event) => {
+            console.log('Received event:', JSON.stringify(event));
+
+            if(!AGENT_ID || !AGENT_ALIAS_ID) {
+              throw new Error("Lambda function appsync-bedrock-resolver requires the environment variables AGENT_ID and AGENT_ALIAS_ID");
+            }
+
+            const prompt = event.arguments.prompt;
+            const username = event.username;
+            const sessionId = username.replace(SESSION_ID_VALID_CHARS, '');
+
+            const response = await invokeAgent(sessionId, prompt);
+
+            return response;
+          };
+
+          async function invokeAgent(sessionId, prompt) {
+            const input = {
+              agentId: AGENT_ID,
+              agentAliasId: AGENT_ALIAS_ID,
+              enableTrace: ENABLE_TRACE,
+              sessionId: sessionId,
+              inputText: prompt,
+              sessionState: {
+                promptSessionAttributes: {
+                  "currentDate": new Date().toISOString().slice(0, 10)
+                }
+              }
+            };
+
+            console.log('Input:', input);
+            const command = new InvokeAgentCommand(input);
+            const agentResponse = await bedrockAgentRuntimeClient.send(command);
+
+            if (agentResponse.completion === undefined) {
+              throw new Error("Completion is undefined");
+            }
+
+            let completion = '';
+            let reasoning = '';
+            for await (let event of agentResponse.completion) {
+              if(event.chunk) {
+                const decodedResponse = new TextDecoder("utf-8").decode(event.chunk.bytes);
+                completion += decodedResponse;
+              }
+
+              if(event.trace?.trace?.orchestrationTrace?.rationale?.text) {
+                reasoning += event.trace.trace.orchestrationTrace.rationale.text +'\n\n';
+              }
+            }
+
+            const response = {
+              response: completion,
+              reasoning: reasoning
+            }
+
+            console.log('Response:', response);
+            return response;
+          }
+
+  # Resource-based policies for Lambda functions
+  FlightAgentPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FlightAgentFunction
+      Principal: bedrock.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+
+  WeatherAgentPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WeatherAgentFunction
+      Principal: bedrock.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+
+  AppSyncBedrockResolverPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AppSyncBedrockResolverFunction
+      Principal: bedrock.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+
+  # AppSync GraphQL API
+  BedrockAgentAPI:
+    Type: AWS::AppSync::GraphQLApi
+    Properties:
+      Name: bedrock-agent-api
+      Visibility: GLOBAL
+      ApiType: GRAPHQL
+      XrayEnabled: false
+      IntrospectionConfig: ENABLED
+      AuthenticationType: AMAZON_COGNITO_USER_POOLS
+      UserPoolConfig:
+        DefaultAction: ALLOW
+        AwsRegion: !Ref AWS::Region
+        UserPoolId: !Ref WorkshopUserPool
+
+  # GraphQL Schema
+  BedrockAgentAPISchema:
+    Type: AWS::AppSync::GraphQLSchema
+    Properties:
+      ApiId: !GetAtt BedrockAgentAPI.ApiId
+      Definition: |
+        schema {
+          query: Query
+        }
+
+        type AgentOutput {
+          reasoning: String
+          response: String!
+        }
+
+        type Query {
+          invokeBedrockAgent(prompt: String!): AgentOutput
+        }
+
+  # AppSync Data Source for Lambda
+  LambdaBedrockResolverDataSource:
+    Type: AWS::AppSync::DataSource
+    Properties:
+      ApiId: !GetAtt BedrockAgentAPI.ApiId
+      Name: LambdaBedrockResolver
+      Type: AWS_LAMBDA
+      ServiceRoleArn: !GetAtt AppSyncLambdaServiceRole.Arn
+      LambdaConfig:
+        LambdaFunctionArn: !GetAtt AppSyncBedrockResolverFunction.Arn
+
+  # IAM Role for AppSync to invoke Lambda
+  AppSyncLambdaServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: appsync.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeLambdaFunction
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt AppSyncBedrockResolverFunction.Arn
+
+  # Resolver for invokeBedrockAgent query
+  InvokeBedrockAgentResolver:
+    Type: AWS::AppSync::Resolver
+    Properties:
+      ApiId: !GetAtt BedrockAgentAPI.ApiId
+      TypeName: Query
+      FieldName: invokeBedrockAgent
+      DataSourceName: !GetAtt LambdaBedrockResolverDataSource.Name
+      Kind: UNIT
+      Runtime:
+        Name: APPSYNC_JS
+        RuntimeVersion: 1.0.0
+      Code: |
+        import { util } from '@aws-appsync/utils';
+
+        /**
+         * Sends a request to a Lambda function. Passes all information about the request from the `info` object.
+         * @param {import('@aws-appsync/utils').Context} ctx the context
+         * @returns {import('@aws-appsync/utils').LambdaRequest} the request
+         */
+        export function request(ctx) {
+            return {
+                operation: 'Invoke',
+                payload: {
+                    fieldName: ctx.info.fieldName,
+                    parentTypeName: ctx.info.parentTypeName,
+                    variables: ctx.info.variables,
+                    username: ctx.identity.username,
+                    arguments: ctx.arguments
+                },
+            };
+        }
+
+        /**
+         * Process a Lambda function response
+         * @param {import('@aws-appsync/utils').Context} ctx the context
+         * @returns {*} the Lambda function response
+         */
+        export function response(ctx) {
+            const { result, error } = ctx;
+            if (error) {
+                util.error(error.message, error.type, result);
+            }
+            return result;
+        }
+  # ========================================
+  # Resources from lab2-external-services.yaml
+  # ========================================
+
+  # Flight Lambda Functions
+  FlightSearchFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-flight-search
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: nodejs22.x
+      Timeout: 30
+      MemorySize: 128
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          const MIN_PRICE = 300;
+          const MAX_PRICE = 800;
+
+          exports.handler = async (event) => {
+            console.log('Received event:', JSON.stringify(event, null, 2));
+
+            const flights = [
+              { id: 1, airline: 'Delta', price: getPrice() },
+              { id: 2, airline: 'United', price: getPrice() },
+              { id: 3, airline: 'American', price: getPrice() }
+            ];
+
+            const response = { body: JSON.stringify(flights) };
+            console.log('Response:', JSON.stringify(response, null, 2));
+
+            return response;
+          };
+
+          function getPrice() {
+            return Math.floor((Math.random() * (MAX_PRICE - MIN_PRICE) + MIN_PRICE) / 5) * 5;
+          }
+
+  FlightBookingFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-flight-booking
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: nodejs22.x
+      Timeout: 30
+      MemorySize: 128
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          exports.handler = async (event) => {
+            console.log('Received event:', JSON.stringify(event, null, 2));
+
+            const booking = {
+              locatorCode: generateLocatorCode()
+            };
+            const response = { body: JSON.stringify(booking) };
+
+            return response;
+          };
+
+          function generateLocatorCode() {
+            // 2/3 of chance of a letter and 1/3 of a number
+            const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+            let code = '';
+            for (let i = 0; i < 6; i++) {
+              code += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+
+            return code;
+          }
+
+  FlightCancellationFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-flight-cancellation
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: nodejs22.x
+      Timeout: 30
+      MemorySize: 128
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          exports.handler = async (event) => {
+            console.log('Received event:', JSON.stringify(event, null, 2));
+
+            const cancellation = {
+              status: 'success'
+            };
+            const response = { body: JSON.stringify(cancellation) };
+
+            return response;
+          };
+
+  # Weather Lambda Functions
+  WeatherForecastFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-weather-forecast
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: nodejs22.x
+      Timeout: 30
+      MemorySize: 128
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          const MIN_TEMP = 50;
+          const MAX_TEMP = 85;
+
+          exports.handler = async (event) => {
+            console.log('Received event:', JSON.stringify(event, null, 2));
+            const params = event.queryStringParameters;
+            const location = params.location;
+            const date = params.date;
+
+            const dayOfMonth = new Date(date).getUTCDate();
+
+            const response = {
+              location: location,
+              date: date,
+              temperature: Math.floor(Math.random() * (MAX_TEMP - MIN_TEMP) + MIN_TEMP),
+              unit: 'F',
+              alert: (dayOfMonth == 1) ? 'National Weather Service: SEVERE THUNDERSTORM WARNING in effect for this area': undefined
+            };
+
+            return {body: JSON.stringify(response)};
+          };
+
+  WeatherHistoryFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-weather-history
+      Handler: index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: nodejs22.x
+      Timeout: 30
+      MemorySize: 128
+      Architectures:
+        - arm64
+      Code:
+        ZipFile: |
+          /**
+          MIT No Attribution
+
+          Copyright 2025 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this
+          software and associated documentation files (the "Software"), to deal in the Software
+          without restriction, including without limitation the rights to use, copy, modify,
+          merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+          permit persons to whom the Software is furnished to do so.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+          INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+          PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+          OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+          SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          */
+          const WEATHER_HISTORY = {
+            LAX: [
+              { "month": "January", "minTemp": 48.5, "maxTemp": 68.1, "avgRainVolume": 3.29 },
+              { "month": "February", "minTemp": 50.3, "maxTemp": 69.6, "avgRainVolume": 3.64 },
+              { "month": "March", "minTemp": 51.6, "maxTemp": 69.8, "avgRainVolume": 2.23 },
+              { "month": "April", "minTemp": 54.4, "maxTemp": 73.1, "avgRainVolume": 0.69 },
+              { "month": "May", "minTemp": 57.9, "maxTemp": 74.5, "avgRainVolume": 0.32 },
+              { "month": "June", "minTemp": 61.4, "maxTemp": 79.5, "avgRainVolume": 0.09 },
+              { "month": "July", "minTemp": 64.6, "maxTemp": 83.8, "avgRainVolume": 0.03 },
+              { "month": "August", "minTemp": 65.6, "maxTemp": 84.8, "avgRainVolume": 0.05 },
+              { "month": "September", "minTemp": 64.6, "maxTemp": 83.3, "avgRainVolume": 0.08 },
+              { "month": "October", "minTemp": 59.9, "maxTemp": 79.0, "avgRainVolume": 0.79 },
+              { "month": "November", "minTemp": 52.6, "maxTemp": 73.2, "avgRainVolume": 1.04 },
+              { "month": "December", "minTemp": 48.3, "maxTemp": 68.7, "avgRainVolume": 2.33 }
+            ],
+            MIA: [
+              { "month": "January", "minTemp": 60, "maxTemp": 76, "avgRainVolume": 1.62 },
+              { "month": "February", "minTemp": 62, "maxTemp": 78, "avgRainVolume": 2.25 },
+              { "month": "March", "minTemp": 65, "maxTemp": 80, "avgRainVolume": 3.00 },
+              { "month": "April", "minTemp": 68, "maxTemp": 83, "avgRainVolume": 3.14 },
+              { "month": "May", "minTemp": 73, "maxTemp": 87, "avgRainVolume": 5.34 },
+              { "month": "June", "minTemp": 76, "maxTemp": 89, "avgRainVolume": 9.67 },
+              { "month": "July", "minTemp": 77, "maxTemp": 91, "avgRainVolume": 6.50 },
+              { "month": "August", "minTemp": 77, "maxTemp": 91, "avgRainVolume": 8.88 },
+              { "month": "September", "minTemp": 76, "maxTemp": 89, "avgRainVolume": 9.86 },
+              { "month": "October", "minTemp": 74, "maxTemp": 86, "avgRainVolume": 6.33 },
+              { "month": "November", "minTemp": 68, "maxTemp": 82, "avgRainVolume": 3.27 },
+              { "month": "December", "minTemp": 63, "maxTemp": 78, "avgRainVolume": 2.04 }
+            ]
+          }
+
+          exports.handler = async (event) => {
+            console.log('Received event:', JSON.stringify(event, null, 2));
+
+            const params = event.queryStringParameters;
+            const location = params.location.toUpperCase();
+            const response = {
+              location: location,
+              temperatureUnit: 'F',
+              rainUnit: 'in',
+              data: WEATHER_HISTORY[location] || []
+            };
+
+            return {body: JSON.stringify(response)};
+          };
+
+  # IAM Role for Lambda functions
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # API Gateways
+  FlightManagementApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: flight-management
+      Description: API Gateway for flight management service
+
+  WeatherApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: weather
+      Description: API Gateway for weather service
+
+  # Flight API Resources
+  FlightApiResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt FlightManagementApi.RootResourceId
+      PathPart: flights
+      RestApiId: !Ref FlightManagementApi
+
+  # Weather API Resources
+  WeatherApiResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt WeatherApi.RootResourceId
+      PathPart: weather
+      RestApiId: !Ref WeatherApi
+
+  WeatherForecastResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !Ref WeatherApiResource
+      PathPart: forecast
+      RestApiId: !Ref WeatherApi
+
+  WeatherHistoryResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !Ref WeatherApiResource
+      PathPart: history
+      RestApiId: !Ref WeatherApi
+
+  # Flight API Methods
+  FlightGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      HttpMethod: GET
+      ResourceId: !Ref FlightApiResource
+      RestApiId: !Ref FlightManagementApi
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FlightSearchFunction.Arn}/invocations
+
+  FlightPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      HttpMethod: POST
+      ResourceId: !Ref FlightApiResource
+      RestApiId: !Ref FlightManagementApi
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FlightBookingFunction.Arn}/invocations
+
+  FlightDeleteMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      HttpMethod: DELETE
+      ResourceId: !Ref FlightApiResource
+      RestApiId: !Ref FlightManagementApi
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${FlightCancellationFunction.Arn}/invocations
+
+  # Weather API Methods
+  WeatherForecastGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      HttpMethod: GET
+      ResourceId: !Ref WeatherForecastResource
+      RestApiId: !Ref WeatherApi
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WeatherForecastFunction.Arn}/invocations
+
+  WeatherHistoryGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      HttpMethod: GET
+      ResourceId: !Ref WeatherHistoryResource
+      RestApiId: !Ref WeatherApi
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WeatherHistoryFunction.Arn}/invocations
+
+  # API Deployments
+  FlightApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - FlightGetMethod
+      - FlightPostMethod
+      - FlightDeleteMethod
+    Properties:
+      RestApiId: !Ref FlightManagementApi
+
+  WeatherApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - WeatherForecastGetMethod
+      - WeatherHistoryGetMethod
+    Properties:
+      RestApiId: !Ref WeatherApi
+
+  # API Stages
+  FlightApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      DeploymentId: !Ref FlightApiDeployment
+      RestApiId: !Ref FlightManagementApi
+      StageName: prod
+
+  WeatherApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      DeploymentId: !Ref WeatherApiDeployment
+      RestApiId: !Ref WeatherApi
+      StageName: prod
+
+  # Lambda Permissions
+  FlightSearchLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FlightSearchFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FlightManagementApi}/*/*/*
+
+  FlightBookingLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FlightBookingFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FlightManagementApi}/*/*/*
+
+  FlightCancellationLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FlightCancellationFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${FlightManagementApi}/*/*/*
+
+  WeatherForecastLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WeatherForecastFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WeatherApi}/*/*/*
+
+  WeatherHistoryLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WeatherHistoryFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WeatherApi}/*/*/*
+
+  # ========================================
+  # Resources from shared-resources.yaml
+  # ========================================
+
+  WorkshopUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_phone_number
+            Priority: 1
+          - Name: verified_email
+            Priority: 2
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      EmailVerificationMessage: The verification code to your new account is {####}
+      EmailVerificationSubject: Verify your new account
+      SmsVerificationMessage: The verification code to your new account is {####}
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailMessage: The verification code to your new account is {####}
+        EmailSubject: Verify your new account
+        SmsMessage: The verification code to your new account is {####}
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
+
+  WorkshopConsoleClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      AllowedOAuthFlows:
+        - implicit
+        - code
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthScopes:
+        - profile
+        - phone
+        - email
+        - openid
+        - aws.cognito.signin.user.admin
+      CallbackURLs:
+        - https://example.com
+      SupportedIdentityProviders:
+        - COGNITO
+      UserPoolId: !Ref WorkshopUserPool
+
+  WorkshopIdentityPool:
+    Type: AWS::Cognito::IdentityPool
+    Properties:
+      AllowUnauthenticatedIdentities: false
+      CognitoIdentityProviders:
+        - ClientId: !Ref WorkshopConsoleClient
+          ProviderName: !Join
+            - ''
+            - - cognito-idp.
+              - !Ref AWS::Region
+              - .amazonaws.com/
+              - !Ref WorkshopUserPool
+          ServerSideTokenCheck: false
+
+  AuthRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                cognito-identity.amazonaws.com:aud: !GetAtt WorkshopIdentityPool.Id
+              ForAnyValue:StringLike:
+                cognito-identity.amazonaws.com:amr: authenticated
+            Effect: Allow
+            Principal:
+              Federated: cognito-identity.amazonaws.com
+        Version: '2012-10-17'
+
+  AuthRoleDefaultPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action:
+              - s3:Abort*
+              - s3:DeleteObject*
+              - s3:GetBucket*
+              - s3:GetObject*
+              - s3:List*
+              - s3:PutObject
+              - s3:PutObjectLegalHold
+              - s3:PutObjectRetention
+              - s3:PutObjectTagging
+              - s3:PutObjectVersionTagging
+            Effect: Allow
+            Resource:
+              - !GetAtt S3UserUploadBucket.Arn
+              - !Join
+                - ''
+                - - !GetAtt S3UserUploadBucket.Arn
+                  - /*
+        Version: '2012-10-17'
+      PolicyName: AuthRoleDefaultPolicy
+      Roles:
+        - !Ref AuthRole
+
+  IdentityPoolRoleAttachment:
+    Type: AWS::Cognito::IdentityPoolRoleAttachment
+    Properties:
+      IdentityPoolId: !GetAtt WorkshopIdentityPool.Id
+      RoleMappings:
+        UserPoolWebClientRoleMapping:
+          AmbiguousRoleResolution: AuthenticatedRole
+          IdentityProvider: !Join
+            - ''
+            - - cognito-idp.
+              - !Ref AWS::Region
+              - .amazonaws.com/
+              - !Ref WorkshopUserPool
+              - ':'
+              - !Ref WorkshopConsoleClient
+          Type: Token
+      Roles:
+        authenticated: !GetAtt AuthRole.Arn
+
+  S3UserUploadBucket:
+    Type: AWS::S3::Bucket
+    UpdateReplacePolicy: Retain
+    DeletionPolicy: Retain
+    Properties:
+      NotificationConfiguration:
+          EventBridgeConfiguration:
+            EventBridgeEnabled: true
+      AccessControl: Private
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  FrontendAppCloudFront:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        CustomErrorResponses:
+          - ErrorCachingMinTTL: 0
+            ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCachingMinTTL: 0
+            ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        DefaultCacheBehavior:
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          Compress: true
+          TargetOriginId: SharedResourcesStackFrontendAppCloudFrontOrigin140CE6D0C
+          ViewerProtocolPolicy: allow-all
+        DefaultRootObject: index.html
+        Enabled: true
+        HttpVersion: http2
+        IPV6Enabled: true
+        Origins:
+          - CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols:
+                - TLSv1.2
+            DomainName: ws-assets-prod-iad-r-pdx-f3b3f9f1a7d6a3d0.s3.us-west-2.amazonaws.com
+            Id: SharedResourcesStackFrontendAppCloudFrontOrigin140CE6D0C
+            OriginPath: /eb18d538-bf1f-49b9-9747-c474953deee1/dist
+
+  createFirstAdmin:
+    Type: Custom::AWS
+    Properties:
+      ServiceToken: !GetAtt AWS679f53fac002430cb0da5b7982bd22872D164C4C.Arn
+      Create: !Join
+        - ''
+        - - '{"service":"CognitoIdentityServiceProvider","action":"adminCreateUser","parameters":{"UserPoolId":"'
+          - !Ref WorkshopUserPool
+          - '","Username":"workshop_user","MessageAction":"SUPPRESS","TemporaryPassword":"Password1!"},"physicalResourceId":{"id":"createFirstAdmin_workshop_user"}}'
+      Delete: !Join
+        - ''
+        - - '{"service":"CognitoIdentityServiceProvider","action":"adminDeleteUser","parameters":{"UserPoolId":"'
+          - !Ref WorkshopUserPool
+          - '","Username":"workshop_user"}}'
+      InstallLatestAwsSdk: false
+    DependsOn:
+      - createFirstAdminCustomResourcePolicy
+    UpdateReplacePolicy: Delete
+    DeletionPolicy: Delete
+
+  createFirstAdminCustomResourcePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action:
+              - cognito-idp:AdminCreateUser
+              - cognito-idp:AdminDeleteUser
+            Effect: Allow
+            Resource: '*'
+        Version: '2012-10-17'
+      PolicyName: createFirstAdminCustomResourcePolicy
+      Roles:
+        - !Ref AWS679f53fac002430cb0da5b7982bd2287ServiceRole
+
+  AWS679f53fac002430cb0da5b7982bd2287ServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Action: sts:AssumeRole
+            Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+        Version: '2012-10-17'
+      ManagedPolicyArns:
+        - !Join
+          - ''
+          - - 'arn:'
+            - !Ref AWS::Partition
+            - ':iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+
+  AWS679f53fac002430cb0da5b7982bd22872D164C4C:
+    Type: AWS::Lambda::Function
+    Properties:
+      Code:
+        S3Bucket: !Ref assetsBucketName
+        S3Key: !Join
+          - ''
+          - - !Ref assetsBucketPrefix
+            - CognitoUserCustomResource.zip
+      Handler: index.handler
+      Role: !GetAtt AWS679f53fac002430cb0da5b7982bd2287ServiceRole.Arn
+      Runtime: nodejs20.x
+      Timeout: 120
+    DependsOn:
+      - AWS679f53fac002430cb0da5b7982bd2287ServiceRole
+
+  forceAdminPassword:
+    Type: Custom::AWS
+    Properties:
+      ServiceToken: !GetAtt AWS679f53fac002430cb0da5b7982bd22872D164C4C.Arn
+      Create: !Join
+        - ''
+        - - '{"service":"CognitoIdentityServiceProvider","action":"adminSetUserPassword","parameters":{"UserPoolId":"'
+          - !Ref WorkshopUserPool
+          - '","Username":"workshop_user","Permanent":true,"Password":"Password1!"},"physicalResourceId":{"id":"forceAdminPassword"}}'
+      InstallLatestAwsSdk: false
+    DependsOn:
+      - createFirstAdminCustomResourcePolicy
+      - createFirstAdmin
+      - forceAdminPasswordCustomResourcePolicy
+    UpdateReplacePolicy: Delete
+    DeletionPolicy: Delete
+
+  forceAdminPasswordCustomResourcePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyDocument:
+        Statement:
+          - Action: cognito-idp:AdminSetUserPassword
+            Effect: Allow
+            Resource: '*'
+        Version: '2012-10-17'
+      PolicyName: forceAdminPasswordCustomResourcePolicy
+      Roles:
+        - !Ref AWS679f53fac002430cb0da5b7982bd2287ServiceRole
+    DependsOn:
+      - createFirstAdminCustomResourcePolicy
+      - createFirstAdmin
+
+  # ========================================
+  # Resources from output.yaml
+  # ========================================
+
+  DummyResource:
+    Type: AWS::CloudFormation::WaitConditionHandle
+
+Outputs:
+  WebsiteUrl:
+    Description: Chatbot UI Website
+    Value: !Join
+      - ''
+      - - https://
+        - !GetAtt FrontendAppCloudFront.DomainName
+        - ?userPoolId=
+        - !Ref WorkshopUserPool
+        - '&userPoolClientId='
+        - !Ref WorkshopConsoleClient
+        - '&region='
+        - !Ref AWS::Region
+        - '&bedrockAgentEndpoint='
+        - !GetAtt BedrockAgentAPI.GraphQLUrl
+
+  WeatherAgentFunctionArn:
+    Description: The ARN of the Lambda function invoked by Bedrock for the weather action group
+    Value: !GetAtt WeatherAgentFunction.Arn
+    Export:
+      Name: WeatherAgentFunctionArn
+
+  BedrockAgentRoleArn:
+    Description: The ARN of the IAM role for Bedrock Agent
+    Value: !GetAtt BedrockAgentRole.Arn
+    Export:
+      Name: BedrockAgentRoleArn
